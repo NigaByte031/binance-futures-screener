@@ -1,0 +1,48 @@
+name: Publish GitHub releases from tags
+
+# Creates a GitHub release for tags that do not have one yet. Running on pushes
+# to main means publishing an already-pushed tag does not require rewriting it.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-releases:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Publish missing releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          for tag in $(git tag --list 'v*' --sort=-v:refname | head -10); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "release already exists: $tag"
+              continue
+            fi
+            python3 - "$tag" <<'PY' > release_notes.md
+          import sys, re
+          from pathlib import Path
+          version = sys.argv[1].lstrip('v')
+          text = Path('CHANGELOG.md').read_text(encoding='utf-8')
+          match = re.search(
+              r'^## \[' + re.escape(version) + r'\][^\n]*\n(.*?)(?=^## \[|\Z)',
+              text, re.MULTILINE | re.DOTALL)
+          notes = match.group(1).strip() if match else ''
+          print(notes)
+          PY
+            if [ -s release_notes.md ]; then
+              gh release create "$tag" --title "$tag" --notes-file release_notes.md --verify-tag
+            else
+              gh release create "$tag" --title "$tag" --generate-notes --verify-tag
+            fi
+          done
