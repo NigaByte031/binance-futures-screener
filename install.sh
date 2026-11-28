@@ -20,7 +20,7 @@
 #
 set -Eeuo pipefail
 
-INSTALLER_VERSION="2.6.0"
+INSTALLER_VERSION="2.6.1"
 APP_NAME="Binance Futures Screener"
 SERVICE_NAME="binance-screener"
 REPO="NigaByte031/binance-futures-screener"
@@ -822,8 +822,15 @@ ok "مسیر ${INSTALL_DIR}$([ "$UPGRADE" = "1" ] && echo "  (به‌روزرس�
 # visitor immediately knows where to send requests. Resolved once here and
 # reused in the final summary.
 PUBLIC_IP="$(public_ip)"
-if [ "$USE_NGINX" = "1" ] && [ -n "$DOMAIN" ]; then
-  if [ "$USE_SSL" = "1" ]; then PUBLIC_BASE="https://${DOMAIN}"; else PUBLIC_BASE="http://${DOMAIN}"; fi
+if [ -n "$DOMAIN" ]; then
+  # A manually managed reverse proxy can serve HTTPS even when this installer
+  # is told not to touch nginx; keep the documented base URL in that case.
+  if [ "$USE_SSL" = "1" ] || { [ "$USE_NGINX" = "0" ] && [ "$UPGRADE" = "1" ] \
+      && [ "$PREV_SSL" = "1" ] && [ "$DOMAIN" = "$PREV_DOMAIN" ]; }; then
+    PUBLIC_BASE="https://${DOMAIN}"
+  else
+    PUBLIC_BASE="http://${DOMAIN}"
+  fi
 else
   PUBLIC_BASE="http://${PUBLIC_IP}:${PORT}"
 fi
@@ -956,14 +963,22 @@ else
 fi
 
 # persist the resolved settings so the next run is an in-place upgrade
+# When nginx is managed outside the installer, a --no-nginx re-run must not
+# pretend the domain/SSL setup disappeared.
+STATE_NGINX="$USE_NGINX"
+STATE_SSL="$USE_SSL"
+if [ "$USE_NGINX" = "0" ] && [ "$UPGRADE" = "1" ] && [ "$DOMAIN" = "$PREV_DOMAIN" ]; then
+  [ -n "$PREV_NGINX" ] && STATE_NGINX="$PREV_NGINX"
+  [ -n "$PREV_SSL" ] && STATE_SSL="$PREV_SSL"
+fi
 write_file "$STATE_FILE" 600 <<STATE_EOF
 PORT=${PORT}
 BIND=${BIND}
 DIR=${INSTALL_DIR}
 DOMAIN=${DOMAIN}
 EMAIL=${EMAIL}
-NGINX=${USE_NGINX}
-SSL=${USE_SSL}
+NGINX=${STATE_NGINX}
+SSL=${STATE_SSL}
 VERSION=${INSTALLER_VERSION}
 STATE_EOF
 
@@ -1183,17 +1198,23 @@ NGINX_EOF
   fi
 else
   info "بدون nginx — دسترسی مستقیم روی پورت ${PORT}"
-  STALE_CONF=0
-  while IFS= read -r conf; do
-    if [ -f "$conf" ]; then run rm -f "$conf"; STALE_CONF=1; fi
-  done < <(nginx_conf_candidates "$DOMAIN")
-  if [ "$STALE_CONF" = "1" ]; then
-    if [ "$DRY" = "1" ] || { have nginx && nginx -t >/dev/null 2>&1; }; then
-      run systemctl reload nginx 2>/dev/null || run nginx -s reload 2>/dev/null || true
-      ok "کانفیگ قبلی nginx حذف شد"
-    else
-      warn "کانفیگ nginx حذف شد ولی reload نشد؛ دستی: nginx -t && systemctl reload nginx"
+  if [ "$CLEAR_DOMAIN" = "1" ]; then
+    # Only an explicit "remove domain" action may delete a vhost: a plain
+    # --no-nginx reinstall must never remove a manually managed site.
+    STALE_CONF=0
+    while IFS= read -r conf; do
+      if [ -f "$conf" ]; then run rm -f "$conf"; STALE_CONF=1; fi
+    done < <(nginx_conf_candidates "$PREV_DOMAIN")
+    if [ "$STALE_CONF" = "1" ]; then
+      if [ "$DRY" = "1" ] || { have nginx && nginx -t >/dev/null 2>&1; }; then
+        run systemctl reload nginx 2>/dev/null || run nginx -s reload 2>/dev/null || true
+        ok "کانفیگ قبلی nginx حذف شد"
+      else
+        warn "کانفیگ nginx حذف شد ولی reload نشد؛ دستی: nginx -t && systemctl reload nginx"
+      fi
     fi
+  else
+    info "کانفیگ nginx دستنخورده باقی ماند"
   fi
 fi
 

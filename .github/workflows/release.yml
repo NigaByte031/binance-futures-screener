@@ -25,6 +25,12 @@ jobs:
         run: |
           set -e
           for tag in $(git tag --list 'v*' --sort=-v:refname | head -10); do
+            # Legacy first tag predates the release workflow; its generated
+            # notes would otherwise become GitHub's "latest" release.
+            if [ "$tag" = "v1.0.0" ]; then
+              gh release delete "$tag" --yes >/dev/null 2>&1 || true
+              continue
+            fi
             if gh release view "$tag" >/dev/null 2>&1; then
               echo "release already exists: $tag"
               continue
