@@ -403,10 +403,11 @@ td.c-pct.act .pct b{font-weight:800}
 .c-spark{padding-block:4px}
 .c-vol{color:var(--txt-2);font-size:11.5px;white-space:nowrap}
 
-@keyframes flashU{0%{background-color:rgba(14,203,129,.26)}100%{background-color:transparent}}
-@keyframes flashD{0%{background-color:rgba(246,70,93,.26)}100%{background-color:transparent}}
-.flash-u{animation:flashU .9s ease-out}
-.flash-d{animation:flashD .9s ease-out}
+/* Static highlight instead of an animation: animating the background of
+   hundreds of cells repaints the whole table on every frame and is what made
+   the page feel frozen. The class is removed by one timer. */
+.flash-u{background-color:rgba(14,203,129,.18)}
+.flash-d{background-color:rgba(246,70,93,.18)}
 
 .empty{padding:56px 20px;text-align:center;color:var(--txt-3);font-size:13px;line-height:2;cursor:default}
 .empty b{display:block;color:var(--txt-2);font-size:14px;margin-bottom:2px}
@@ -925,7 +926,7 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
 (function(){
   'use strict';
 
-  var VERSION = '2.6.1';
+  var VERSION = '2.6.2';
   var LS = 'bfs.v1';
   var LS_THEME = 'bfs.theme';
   var LS_WATCH = 'bfs.watch';
@@ -1374,11 +1375,34 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
     return !(v !== null && v < 0);
   }
 
+  /* Flash animations are queued and applied in one batch. Touching
+     offsetWidth per cell forces a full table layout thousands of times per
+     update, which is what used to freeze the page after a few refreshes. */
+  var flashQueue = [], flashBatch = [], flashTimer = null;
   function flash(el, dir){
     if(!el || !dir) return;
-    el.classList.remove('flash-u', 'flash-d');
-    void el.offsetWidth;
-    el.classList.add(dir === 'u' ? 'flash-u' : 'flash-d');
+    flashQueue.push([el, dir]);
+  }
+  function flushFlash(){
+    if(!flashQueue.length) return;
+    var q = flashQueue;
+    flashQueue = [];
+    var i;
+    // clear the previous batch and its timer in the same style recalculation
+    if(flashTimer){ clearTimeout(flashTimer); flashTimer = null; }
+    for(i = 0; i < flashBatch.length; i++) flashBatch[i].classList.remove('flash-u', 'flash-d');
+    flashBatch = [];
+    for(i = 0; i < q.length; i++){
+      var el = q[i][0];
+      el.classList.remove('flash-u', 'flash-d');
+      el.classList.add(q[i][1] === 'u' ? 'flash-u' : 'flash-d');
+      flashBatch.push(el);
+    }
+    flashTimer = setTimeout(function(){
+      for(var j = 0; j < flashBatch.length; j++) flashBatch[j].classList.remove('flash-u', 'flash-d');
+      flashBatch = [];
+      flashTimer = null;
+    }, 850);
   }
 
   function setPctCell(td, v, active, scale){
@@ -1477,10 +1501,23 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
     var tf = cfg.tf, p = r.pct;
     tr.classList.toggle('watched', !!S.watch[r.symbol]);
 
-    var rk = tr.querySelector('.rk');
+    // Cache the cell references once per row; re-querying 500 rows on every
+    // stream update was a large part of the main-thread cost.
+    var c = tr._cells;
+    if(!c){
+      c = tr._cells = {
+        rk: tr.querySelector('.rk'),
+        px: tr.querySelector('.c-px'),
+        pcts: tr.querySelectorAll('.c-pct'),
+        vol: tr.querySelector('.c-vol'),
+        star: tr.querySelector('.star')
+      };
+    }
+
+    var rk = c.rk;
     if(rk && rk.textContent !== String(i + 1)) rk.textContent = i + 1;
 
-    var px = tr.querySelector('.c-px');
+    var px = c.px;
     if(px){
       var txt = fmtPrice(r.price);
       if(px.textContent !== txt){
@@ -1493,26 +1530,24 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
       S.prevPx[r.symbol] = r.price;
     }
 
-    var tds = tr.querySelectorAll('.c-pct');
+    var tds = c.pcts;
     for(var k = 0; k < TF.length; k++){
       var key = TF[k], td = tds[k];
       if(!td) continue;
       var v = p[key];
-      var old = S.prevPct[r.symbol + key];
       setPctCell(td, v, key === tf, scale[key]);
-      if(old !== undefined && v !== null && isFinite(v) && Math.abs(v - old) > 0.0005){
-        flash(td.firstElementChild, v > old ? 'u' : 'd');
-      }
+      // Percentage cells are not flashed: animating thousands of cells at
+      // once was the main cause of the freeze. The price cell still flashes.
       S.prevPct[r.symbol + key] = v;
     }
 
-    var vol = tr.querySelector('.c-vol');
+    var vol = c.vol;
     if(vol){
       var vt = fmtVol(r.vol);
       if(vol.textContent !== vt) vol.textContent = vt;
     }
 
-    var star = tr.querySelector('.star');
+    var star = c.star;
     if(star){
       var on = !!S.watch[r.symbol];
       star.classList.toggle('on', on);
@@ -1525,14 +1560,19 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
     if(!rows.length || trs.length !== rows.length){ renderTable(rows, scale); return; }
     var map = {}, i, tr;
     for(i = 0; i < trs.length; i++){ map[trs[i].getAttribute('data-sym')] = trs[i]; }
-    var frag = document.createDocumentFragment();
+    var desired = [];
     for(i = 0; i < rows.length; i++){
       tr = map[rows[i].symbol];
       if(!tr){ renderTable(rows, scale); return; }
-      frag.appendChild(tr);
+      desired.push(tr);
     }
-    elTbody.appendChild(frag);
+    // Move only the rows that are out of place instead of detaching all 500.
+    for(i = 0; i < desired.length; i++){
+      var cur = elTbody.children[i];
+      if(cur !== desired[i]) elTbody.insertBefore(desired[i], cur || null);
+    }
     for(i = 0; i < rows.length; i++) patchRow(elTbody.children[i], rows[i], i, scale);
+    flushFlash();
   }
 
   function render(){
@@ -1623,7 +1663,9 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
       ths[j].classList.toggle('desc', act && cfg.dir === 'desc');
     }
     $('sortTxt').textContent = cfg.dir === 'asc' ? 'ریزش ← رشد' : 'رشد ← ریزش';
-    moveInd();
+    // Reading offsetWidth here forces a layout of the whole 500-row table, so
+    // only move the indicator when the timeframe really changed.
+    if(S.tabsTf !== cfg.tf){ S.tabsTf = cfg.tf; moveInd(); }
   }
 
   function moveInd(){
@@ -1781,8 +1823,24 @@ html[data-theme="light"] .loader{background:rgba(238,241,246,.82)}
     S.lastTick = (meta && meta.last_update) ? (meta.last_update * 1000) : Date.now();
   }
 
+  /* Stream messages can arrive faster than a full 500-row render. Keep only
+     the newest payload and paint once per frame, so a slow frame can never
+     build up a backlog that makes the tab look frozen. */
+  var pendingSnap = null, snapScheduled = false;
   function applySnapshot(payload){
-    if(!payload || !payload.data) return;
+    if(!payload || !payload.data || !cfg.autoRefresh) return;
+    pendingSnap = payload;
+    if(snapScheduled) return;
+    snapScheduled = true;
+    requestAnimationFrame(function(){
+      snapScheduled = false;
+      var p = pendingSnap;
+      pendingSnap = null;
+      if(p) applySnapshotNow(p);
+    });
+  }
+
+  function applySnapshotNow(payload){
     if(!cfg.autoRefresh) return;
     var rows = mapApiRows(payload.data);
     if(!rows.length) return;

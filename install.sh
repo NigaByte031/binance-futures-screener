@@ -20,7 +20,7 @@
 #
 set -Eeuo pipefail
 
-INSTALLER_VERSION="2.6.1"
+INSTALLER_VERSION="2.6.2"
 APP_NAME="Binance Futures Screener"
 SERVICE_NAME="binance-screener"
 REPO="NigaByte031/binance-futures-screener"
