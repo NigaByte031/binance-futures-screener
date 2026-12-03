@@ -952,7 +952,7 @@ td.c-star{padding-inline:0 !important}
 (function(){
   'use strict';
 
-  var VERSION = '2.7.0';
+  var VERSION = '2.7.1';
   var LS = 'bfs.v1';
   var LS_THEME = 'bfs.theme';
   var LS_WATCH = 'bfs.watch';
@@ -1701,7 +1701,7 @@ td.c-star{padding-inline:0 !important}
     b2.style.flexGrow = n ? String(down / n) : '0';
 
     $('stBreadth').textContent = n ? (up / n * 100).toFixed(0) + '٪ صعودی' : '—';
-    $('stAvg').textContent = n ? 'میانگین ' + fmtPct(sum / n) : '—';
+    $('stAvg').innerHTML = n ? 'میانگین <bdi dir="ltr">' + fmtPct(sum / n) + '</bdi>' : '—';
 
     $('stCount').textContent = rows.length.toLocaleString('en-US');
     $('stCountSub').textContent = S.watchOnly ? 'در چک‌لیست' : 'از ' + S.rows.length;

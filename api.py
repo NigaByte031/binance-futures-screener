@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "2.7.0"
+VERSION = "2.7.1"
 
 BASES = [
     "https://www.binance.com/fapi/v1",
